@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Finish Uni countdown</title>
+  <script src="https://miro.com/app/static/sdk/v2/miro.js"></script>
+</head>
+<body>
+<script>
+  // ---------------- Settings ----------------
+  const TITLE   = '~~Finish Uni!!!!!~~';
+  // 12:00 noon, 15 Feb 2027, Brisbane time (same moment as your SetAlarmClock link).
+  const TARGET  = new Date('2027-02-15T12:00:00+10:00').getTime();
+  // The app updates the first shape on the board whose text contains this.
+  // If there isn't one, it creates one in the middle of your current view.
+  const MARKER  = 'Finish Uni';
+  const TICK_MS = 1000;
+  // ------------------------------------------
+
+  const pad = n => String(n).padStart(2, '0');
+
+  function countdownText(now) {
+    let s = Math.max(0, Math.floor((TARGET - now) / 1000));
+    if (s === 0) return 'Done! 🎓';
+    const d = Math.floor(s / 86400); s %= 86400;
+    const h = Math.floor(s / 3600);  s %= 3600;
+    const m = Math.floor(s / 60);    s %= 60;
+    return `${d} day${d === 1 ? '' : 's'} ${pad(h)}:${pad(m)}:${pad(s)}`;
+  }
+
+  const contentFor = text => `<p><strong>${TITLE}</strong></p><p>${text}</p>`;
+
+  let item = null;
+  let busy = false;
+
+  async function findOrCreate() {
+    const shapes = await miro.board.get({ type: 'shape' });
+    const found = shapes.find(s => (s.content || '').includes(MARKER));
+    if (found) return found;
+
+    const vp = await miro.board.viewport.get();
+    return miro.board.createShape({
+      shape: 'round_rectangle',
+      content: contentFor(countdownText(Date.now())),
+      x: vp.x + vp.width / 2,
+      y: vp.y + vp.height / 2,
+      width: 560,
+      height: 220,
+      style: {
+        fillColor: '#1b1f3b',
+        borderColor: '#1b1f3b',
+        color: '#ffffff',
+        fontSize: 36,
+        textAlign: 'center',
+        textAlignVertical: 'middle'
+      }
+    });
+  }
+
+  async function tick() {
+    if (busy) return;
+    busy = true;
+    try {
+      if (!item) item = await findOrCreate();
+      item.content = contentFor(countdownText(Date.now()));
+      await item.sync();
+    } catch (err) {
+      // Shape deleted or sync failed: find (or recreate) it on the next tick.
+      console.warn('[finish-uni-countdown]', err);
+      item = null;
+    } finally {
+      busy = false;
+    }
+  }
+
+  async function init() {
+    // Clicking the app's icon in the toolbar jumps to the countdown.
+    miro.board.ui.on('icon:click', async () => {
+      if (!item) item = await findOrCreate();
+      await miro.board.viewport.zoomTo(item);
+    });
+    await tick();
+    setInterval(tick, TICK_MS);
+  }
+
+  init();
+</script>
+</body>
+</html>
