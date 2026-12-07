@@ -4,8 +4,19 @@
   <meta charset="utf-8">
   <title>Finish Uni countdown</title>
   <script src="https://miro.com/app/static/sdk/v2/miro.js"></script>
+  <style>
+    body { margin: 0; min-height: 100vh; display: flex; flex-direction: column;
+           align-items: center; justify-content: center; text-align: center;
+           background: #1b1f3b; color: #fff; font-family: system-ui, sans-serif; }
+    #title  { font-weight: 700; font-size: 18px; margin-bottom: 8px; }
+    #time   { font-size: 28px; font-variant-numeric: tabular-nums; }
+    #status { font-size: 12px; opacity: .6; margin-top: 16px; padding: 0 12px; }
+  </style>
 </head>
 <body>
+  <div id="title"></div>
+  <div id="time"></div>
+  <div id="status"></div>
 <script>
   // ---------------- Settings ----------------
   const TITLE   = '~~Finish Uni!!!!!~~';
@@ -15,7 +26,19 @@
   // If there isn't one, it creates one in the middle of your current view.
   const MARKER  = 'Finish Uni';
   const TICK_MS = 1000;
+  const CALL_TIMEOUT_MS = 2000; // give up on a Miro call that hasn't answered by then
   // ------------------------------------------
+
+  // The same file runs in two places: hidden in the background of the board,
+  // and in the side panel when you click the app's icon (the fallback).
+  const IS_PANEL = new URLSearchParams(location.search).has('panel');
+  const WHERE = IS_PANEL ? 'panel' : 'background';
+  const log  = (...a) => console.log(`[uni-timer ${WHERE}]`, ...a);
+  const warn = (...a) => console.warn(`[uni-timer ${WHERE}]`, ...a);
+
+  const titleEl = document.getElementById('title');
+  const timeEl = document.getElementById('time');
+  const statusEl = document.getElementById('status');
 
   const pad = n => String(n).padStart(2, '0');
 
@@ -30,8 +53,13 @@
 
   const contentFor = text => `<p><strong>${TITLE}</strong></p><p>${text}</p>`;
 
-  let item = null;
-  let busy = false;
+  function withTimeout(promise, ms, label) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms} ms`)), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+  }
 
   async function findOrCreate() {
     const shapes = await miro.board.get({ type: 'shape' });
@@ -57,33 +85,85 @@
     });
   }
 
+  let itemId = null;
+  let busy = false;
+  let lastWritten = '';
+  let okCount = 0;
+  let lastOkAt = 0;
+  let lastStallWarn = 0;
+
   async function tick() {
-    if (busy) return;
+    const now = Date.now();
+    const text = countdownText(now);
+    if (IS_PANEL) timeEl.textContent = text;
+
+    if (lastOkAt && now - lastOkAt > 10000 && now - lastStallWarn > 10000) {
+      lastStallWarn = now;
+      warn(`no successful update for ${Math.round((now - lastOkAt) / 1000)} s (waiting on a call: ${busy})`);
+    }
+
+    if (busy || text === lastWritten) return;
     busy = true;
+    const t0 = performance.now();
     try {
-      if (!item) item = await findOrCreate();
-      item.content = contentFor(countdownText(Date.now()));
-      await item.sync();
+      if (!itemId) {
+        const found = await withTimeout(findOrCreate(), 5000, 'find/create shape');
+        itemId = found.id;
+        log('using shape', itemId);
+      }
+      // Fetch a fresh copy each time rather than reusing an old object.
+      const item = await withTimeout(miro.board.getById(itemId), CALL_TIMEOUT_MS, 'getById');
+      item.content = contentFor(text);
+      await withTimeout(item.sync(), CALL_TIMEOUT_MS, 'sync');
+
+      lastWritten = text;
+      lastOkAt = Date.now();
+      okCount++;
+      if (IS_PANEL) statusEl.textContent = `Board shape updated ${okCount} times`;
+      if (okCount <= 3 || okCount % 60 === 0) {
+        log(`update #${okCount} ok: ${text} (${Math.round(performance.now() - t0)} ms)`);
+      }
     } catch (err) {
-      // Shape deleted or sync failed: find (or recreate) it on the next tick.
-      console.warn('[finish-uni-countdown]', err);
-      item = null;
+      const msg = err && err.message ? err.message : String(err);
+      warn(msg);
+      if (IS_PANEL) statusEl.textContent = `Last error: ${msg}`;
+      // A timeout just means "try again next second". Anything else (e.g. the
+      // shape was deleted) means look the shape up again.
+      if (!msg.includes('timed out')) itemId = null;
     } finally {
       busy = false;
     }
   }
 
-  async function init() {
-    // Clicking the app's icon in the toolbar jumps to the countdown.
-    miro.board.ui.on('icon:click', async () => {
-      if (!item) item = await findOrCreate();
-      await miro.board.viewport.zoomTo(item);
-    });
-    await tick();
+  function startTicker() {
     setInterval(tick, TICK_MS);
+    // A worker's timer keeps running even if the browser slows timers in hidden frames.
+    try {
+      const src = `setInterval(() => postMessage(0), ${TICK_MS});`;
+      const worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
+      worker.onmessage = tick;
+      worker.onerror = e => { warn('worker timer unavailable; using setInterval only'); e.preventDefault(); };
+      log('ticking via worker + setInterval');
+    } catch (e) {
+      log('ticking via setInterval only');
+    }
   }
 
-  init();
+  async function init() {
+    if (IS_PANEL) {
+      titleEl.textContent = TITLE;
+    } else {
+      // Clicking the app's icon opens the side panel, which runs the same updater.
+      miro.board.ui.on('icon:click', async () => {
+        await miro.board.ui.openPanel({ url: 'index.html?panel=1' });
+      });
+    }
+    log('started');
+    await tick();
+    startTicker();
+  }
+
+  init().catch(err => warn('init failed:', err && err.message ? err.message : err));
 </script>
 </body>
 </html>
